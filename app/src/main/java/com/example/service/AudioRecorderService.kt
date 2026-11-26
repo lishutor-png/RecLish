@@ -166,9 +166,9 @@ class AudioRecorderService : Service() {
             val completedFile = audioRecordManager.stopRecording()
             val state = audioRecordManager.recorderState.value
             if (completedFile != null && completedFile.exists() && state.durationMs > 500) {
-                val defaultTitle = "Audio Browser ${System.currentTimeMillis() % 10000}"
+                val defaultTitle = "Rekaman Audio ${System.currentTimeMillis() % 10000}"
                 val sourceLabel = if (state.activeSource == AudioCaptureSource.BROWSER_INTERNAL) {
-                    "Browser Audio (Internal)"
+                    "Audio Internal"
                 } else {
                     "Mikrofon"
                 }
@@ -198,10 +198,10 @@ class AudioRecorderService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Perekam Audio Browser RecLish",
+                "Perekam Audio Latar RecLish",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Status perekaman audio latar belakang tanpa gangguan suara luar"
+                description = "Menjaga perekaman audio latar tetap berjalan saat berpindah aplikasi"
                 setShowBadge(false)
             }
             val manager = getSystemService(NotificationManager::class.java)
@@ -242,14 +242,14 @@ class AudioRecorderService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("RecLish - Audio Tab Browser")
+            .setContentTitle("RecLish - Perekam Audio Latar")
             .setContentText(statusText)
             .setSmallIcon(R.drawable.ic_reclish_logo)
             .setContentIntent(openAppPendingIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(0, pauseResumeActionText, pauseResumePendingIntent)
-            .addAction(0, "Selesai & Simpan", stopPendingIntent)
+            .addAction(0, "Hentikan & Simpan", stopPendingIntent)
             .build()
     }
 
@@ -258,11 +258,11 @@ class AudioRecorderService : Service() {
         val mins = totalSecs / 60
         val secs = totalSecs % 60
         val timeStr = String.format(Locale.getDefault(), "%02d:%02d", mins, secs)
-        val sourceLabel = if (state.activeSource == AudioCaptureSource.BROWSER_INTERNAL) "🔊 Audio Tab Browser" else "🎙 Mikrofon"
+        val sourceLabel = if (state.activeSource == AudioCaptureSource.BROWSER_INTERNAL) "🔊 Audio Internal" else "🎙 Mikrofon"
         val statusText = if (state.status == RecordingStatus.PAUSED) {
-            "Dijeda ($timeStr) - $sourceLabel"
+            "Dijeda ($timeStr) • $sourceLabel"
         } else {
-            "Merekam... ($timeStr) - $sourceLabel"
+            "Sedang Merekam ($timeStr) • $sourceLabel"
         }
 
         val notification = buildNotification(statusText, isPaused = state.status == RecordingStatus.PAUSED)

@@ -3,7 +3,7 @@ package com.example.ui.viewmodel
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import android.media.AudioManager
+import android.media.audiofx.NoiseSuppressor
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -28,12 +28,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 enum class AppScreen {
-    STUDIO_BROWSER,
-    RECORDINGS,
-    FLOATING_OVERLAY
+    RECORDER,
+    RECORDINGS
 }
 
 enum class SortOption {
@@ -47,12 +45,11 @@ enum class SortOption {
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val context: Context get() = getApplication()
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     val repository = RecordingRepository(context)
     val playerManager = AudioPlayerManager(context)
 
     // Current navigation tab
-    private val _currentScreen = MutableStateFlow(AppScreen.STUDIO_BROWSER)
+    private val _currentScreen = MutableStateFlow(AppScreen.RECORDER)
     val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
 
     // Recorder configuration
@@ -62,14 +59,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedSource = MutableStateFlow(AudioPreferences.getSource(context))
     val selectedSource: StateFlow<AudioCaptureSource> = _selectedSource.asStateFlow()
 
-    private val _followDeviceVolume = MutableStateFlow(AudioPreferences.isFollowDeviceVolume(context))
-    val followDeviceVolume: StateFlow<Boolean> = _followDeviceVolume.asStateFlow()
+    val isNoiseSuppressorAvailable: Boolean = try {
+        NoiseSuppressor.isAvailable()
+    } catch (_: Exception) {
+        false
+    }
 
-    private val _boostMultiplier = MutableStateFlow(AudioPreferences.getBoostMultiplier(context))
-    val boostMultiplier: StateFlow<Float> = _boostMultiplier.asStateFlow()
-
-    private val _phoneVolumePercent = MutableStateFlow(readPhoneVolumePercent())
-    val phoneVolumePercent: StateFlow<Int> = _phoneVolumePercent.asStateFlow()
+    private val _micNoiseSuppressorEnabled = MutableStateFlow(AudioPreferences.isMicNoiseSuppressorEnabled(context))
+    val micNoiseSuppressorEnabled: StateFlow<Boolean> = _micNoiseSuppressorEnabled.asStateFlow()
 
     // Recording status polling from service
     private val _recorderState = MutableStateFlow(RecorderState())
@@ -124,7 +121,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
-        // Poll recorder service state & device media volume
+        // Poll recorder service state & overlay state
         viewModelScope.launch {
             while (isActive) {
                 val service = AudioRecorderService.instance
@@ -135,23 +132,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _isOverlayActive.value = FloatingOverlayService.isOverlayRunning
                 _isMediaProjectionReady.value = AudioRecorderService.isMediaProjectionReady
-                _phoneVolumePercent.value = readPhoneVolumePercent()
                 delay(150)
             }
         }
-    }
-
-    private fun readPhoneVolumePercent(): Int {
-        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        return ((current.toFloat() / max.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
     }
 
     fun setMediaProjectionData(resultCode: Int, data: Intent) {
         AudioRecorderService.mediaProjectionResultCode = resultCode
         AudioRecorderService.mediaProjectionResultData = data
         _isMediaProjectionReady.value = true
-        showSnack("✅ Audio Browser Aktif! Suara jernih dari tab akan direkam.")
+        showSnack("Izin audio internal aktif. Suara aplikasi lain siap direkam.")
     }
 
     fun requestMediaProjectionCapture() {
@@ -176,18 +166,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         AudioPreferences.setSource(context, source)
     }
 
-    fun setFollowDeviceVolume(enabled: Boolean) {
-        _followDeviceVolume.value = enabled
-        AudioPreferences.setFollowDeviceVolume(context, enabled)
-        showSnack(
-            if (enabled) "🔊 Suara rekaman kini mengikuti volume HP Anda."
-            else "🎚 Volume rekaman menggunakan penguat tetap (${_boostMultiplier.value}x)."
-        )
-    }
-
-    fun setBoostMultiplier(boost: Float) {
-        _boostMultiplier.value = boost
-        AudioPreferences.setBoostMultiplier(context, boost)
+    fun setMicNoiseSuppressorEnabled(enabled: Boolean) {
+        _micNoiseSuppressorEnabled.value = enabled
+        AudioPreferences.setMicNoiseSuppressorEnabled(context, enabled)
     }
 
     fun setSearchQuery(query: String) {
@@ -270,62 +251,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             context.startService(intent)
             _isOverlayActive.value = false
-            showSnack("Floating overlay dinonaktifkan")
+            showSnack("Floating bubble ditutup")
         } else {
             val intent = Intent(context, FloatingOverlayService::class.java).apply {
                 action = FloatingOverlayService.ACTION_SHOW
             }
             context.startService(intent)
             _isOverlayActive.value = true
-            showSnack("Floating overlay aktif di atas aplikasi lain!")
+            showSnack("Floating bubble aktif di atas aplikasi lain")
         }
         return true
     }
 
-    fun launchChromeAndFloating(context: Context, onRequestMediaProjection: () -> Unit) {
-        if (_selectedSource.value == AudioCaptureSource.BROWSER_INTERNAL && !_isMediaProjectionReady.value) {
-            onRequestMediaProjection()
-            showSnack("Izinkan penangkapan audio sistem terlebih dahulu agar suara tab terekam jernih.")
-            return
+    fun openOverlayPermissionSettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
-
-        if (!hasOverlayPermission()) {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:${context.packageName}")
-            ).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            context.startActivity(intent)
-            showSnack("Aktifkan izin 'Tampilkan di atas aplikasi lain' untuk bubble rekam.")
-            return
-        }
-
-        // Activate overlay bubble if not running
-        if (!_isOverlayActive.value) {
-            val intent = Intent(context, FloatingOverlayService::class.java).apply {
-                action = FloatingOverlayService.ACTION_SHOW
-            }
-            context.startService(intent)
-            _isOverlayActive.value = true
-        }
-
-        // Launch Google Chrome app
-        val chromeIntent = context.packageManager.getLaunchIntentForPackage("com.android.chrome")
-            ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-        chromeIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            context.startActivity(chromeIntent)
-            showSnack("🚀 Bubble siap di Chrome (Mode Siaga)! Ketuk 'Mulai Rekam' di bubble saat musik diputar.")
-        } catch (e: Exception) {
-            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            context.startActivity(webIntent)
-            showSnack("🚀 Bubble siap! Ketuk 'Mulai Rekam' di bubble saat musik diputar.")
-        }
+        context.startActivity(intent)
     }
 
     // --- Player Actions ---

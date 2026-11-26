@@ -203,7 +203,7 @@ class RecordingRepository(private val context: Context) {
             type = mimeTypeForFormat(recording.format)
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, recording.title)
-            putExtra(Intent.EXTRA_TEXT, "Rekaman audio dari browser: ${recording.title}")
+            putExtra(Intent.EXTRA_TEXT, "Rekaman audio: ${recording.title}")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }

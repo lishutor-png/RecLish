@@ -1,6 +1,6 @@
 {
   "name": "RecLish",
-  "description": "RecLish - Aplikasi perekam suara dari Google Chrome & browser dengan floating overlay controller, rekaman latar belakang, format MP3, dan manajemen file.",
+  "description": "RecLish - Aplikasi perekam audio latar dengan floating bubble, tangkapan audio internal & mikrofon natural, format MP3/WAV/M4A, dan manajemen rekaman.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

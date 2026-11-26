@@ -156,7 +156,7 @@ class FloatingOverlayService : Service() {
 
             // Rec badge
             tvBadge = TextView(this@FloatingOverlayService).apply {
-                text = " 🔊 Tab Siap"
+                text = " • Siap"
                 setTextColor(Color.parseColor("#38BDF8"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 setTypeface(null, android.graphics.Typeface.BOLD)
@@ -172,7 +172,7 @@ class FloatingOverlayService : Service() {
             background = createRoundedBackground(Color.parseColor("#F80F172A"), Color.parseColor("#6366F1"), dpToPx(18))
             elevation = dpToPx(14).toFloat()
             visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(dpToPx(270), FrameLayout.LayoutParams.WRAP_CONTENT)
+            layoutParams = FrameLayout.LayoutParams(dpToPx(276), FrameLayout.LayoutParams.WRAP_CONTENT)
 
             // Header row with Title and Close (X) button
             val headerRow = LinearLayout(this@FloatingOverlayService).apply {
@@ -188,7 +188,7 @@ class FloatingOverlayService : Service() {
                 }
 
                 val titleText = TextView(this@FloatingOverlayService).apply {
-                    text = "RecLish Audio Tab"
+                    text = "RecLish Perekam"
                     setTextColor(Color.WHITE)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                     setTypeface(null, android.graphics.Typeface.BOLD)
@@ -196,7 +196,7 @@ class FloatingOverlayService : Service() {
                 titleCol.addView(titleText)
 
                 tvStatus = TextView(this@FloatingOverlayService).apply {
-                    text = "Standby (Siaga)"
+                    text = "Siaga"
                     setTextColor(Color.parseColor("#38BDF8"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 }
@@ -210,15 +210,25 @@ class FloatingOverlayService : Service() {
                     setTextColor(Color.parseColor("#38BDF8"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                     setTypeface(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
-                    setPadding(0, 0, dpToPx(8), 0)
+                    setPadding(0, 0, dpToPx(6), 0)
                 }
                 addView(tvExpandedTimer)
 
                 btnCloseOverlay = ImageView(this@FloatingOverlayService).apply {
-                    layoutParams = LinearLayout.LayoutParams(dpToPx(24), dpToPx(24))
+                    val size = dpToPx(32)
+                    layoutParams = LinearLayout.LayoutParams(size, size)
+                    setPadding(dpToPx(6), dpToPx(6), dpToPx(6), dpToPx(6))
+                    contentDescription = "Tutup bubble"
                     setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
                     setColorFilter(Color.parseColor("#94A3B8"))
                     setOnClickListener {
+                        // Only closes the floating bubble; active background recording stays running in AudioRecorderService
+                        val msg = if (isRecording || isPaused) {
+                            "Bubble ditutup. Rekaman tetap berjalan di notifikasi."
+                        } else {
+                            "Bubble ditutup"
+                        }
+                        Toast.makeText(this@FloatingOverlayService, msg, Toast.LENGTH_SHORT).show()
                         stopSelf()
                     }
                 }
@@ -228,7 +238,7 @@ class FloatingOverlayService : Service() {
 
             // Helper tip when Idle
             tvHelperTip = TextView(this@FloatingOverlayService).apply {
-                text = "💡 Putar audio di Chrome, lalu ketuk 'Mulai Rekam' di bawah:"
+                text = "Putar audio di aplikasi lain (mis. Chrome atau pemutar musik), lalu ketuk Mulai Rekam."
                 setTextColor(Color.parseColor("#94A3B8"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -360,7 +370,7 @@ class FloatingOverlayService : Service() {
             } else {
                 startService(startIntent)
             }
-            Toast.makeText(this, "Merekam suara dari browser...", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Perekaman dimulai...", Toast.LENGTH_SHORT).show()
         } else {
             val state = service.getRecorderState().value
             when (state.status) {
@@ -387,18 +397,19 @@ class FloatingOverlayService : Service() {
                     } else {
                         startService(startIntent)
                     }
-                    Toast.makeText(this, "Merekam suara dari browser...", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Perekaman dimulai...", Toast.LENGTH_SHORT).show()
                 }
             }
         }
     }
 
     private fun handleStopRecording() {
+        val selectedFormat = AudioPreferences.getFormat(this)
         val stopIntent = Intent(this, AudioRecorderService::class.java).apply {
             action = AudioRecorderService.ACTION_STOP
         }
         startService(stopIntent)
-        Toast.makeText(this, "Rekaman MP3 disimpan ke memori HP!", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Rekaman $selectedFormat disimpan ke memori HP!", Toast.LENGTH_SHORT).show()
     }
 
     private fun handleCancelRecording() {
@@ -483,26 +494,27 @@ class FloatingOverlayService : Service() {
                     tvExpandedTimer.text = timeStr
 
                     if (isRecording) {
+                        collapsedLayout.background = createRoundedBackground(Color.parseColor("#F00F172A"), Color.parseColor("#EF4444"), dpToPx(24))
                         ivStatusDot.setImageDrawable(createCircleDrawable(Color.parseColor("#EF4444")))
-                        tvBadge.text = " 🔴 Rec"
+                        tvBadge.text = " • REC"
                         tvBadge.setTextColor(Color.parseColor("#EF4444"))
 
-                        // In recording state: show Jeda, Simpan, Batal
                         btnToggleRecord.text = "⏸ Jeda"
                         btnToggleRecord.background = createRoundedBackground(Color.parseColor("#F59E0B"), Color.TRANSPARENT, dpToPx(10))
                         btnStopSave.visibility = View.VISIBLE
                         btnCancelRecord.visibility = View.VISIBLE
                         tvHelperTip.visibility = View.GONE
 
-                        tvStatus.text = "Sedang Merekam..."
+                        val srcName = if (state.activeSource == AudioCaptureSource.BROWSER_INTERNAL) "Audio Internal" else "Mikrofon"
+                        tvStatus.text = "● Sedang Merekam ($srcName)"
                         tvStatus.setTextColor(Color.parseColor("#EF4444"))
                         tvExpandedTimer.setTextColor(Color.parseColor("#EF4444"))
                     } else if (isPaused) {
+                        collapsedLayout.background = createRoundedBackground(Color.parseColor("#F00F172A"), Color.parseColor("#F59E0B"), dpToPx(24))
                         ivStatusDot.setImageDrawable(createCircleDrawable(Color.parseColor("#F59E0B")))
-                        tvBadge.text = " ⏸ Jeda"
+                        tvBadge.text = " • JEDA"
                         tvBadge.setTextColor(Color.parseColor("#F59E0B"))
 
-                        // In paused state: show Lanjut, Simpan, Batal
                         btnToggleRecord.text = "▶ Lanjut"
                         btnToggleRecord.background = createRoundedBackground(Color.parseColor("#10B981"), Color.TRANSPARENT, dpToPx(10))
                         btnStopSave.visibility = View.VISIBLE
@@ -513,40 +525,40 @@ class FloatingOverlayService : Service() {
                         tvStatus.setTextColor(Color.parseColor("#F59E0B"))
                         tvExpandedTimer.setTextColor(Color.parseColor("#F59E0B"))
                     } else {
-                        // Standby state: only show Mulai Rekam
+                        collapsedLayout.background = createRoundedBackground(Color.parseColor("#F00F172A"), Color.parseColor("#38BDF8"), dpToPx(24))
                         ivStatusDot.setImageDrawable(createCircleDrawable(Color.parseColor("#10B981")))
-                        tvBadge.text = " 🔊 Tab Siap"
+                        tvBadge.text = " • Siap"
                         tvBadge.setTextColor(Color.parseColor("#38BDF8"))
                         tvTimer.text = "Siap"
                         tvExpandedTimer.text = "00:00"
 
-                        btnToggleRecord.text = "▶ Mulai Rekam Audio Tab"
+                        btnToggleRecord.text = "▶ Mulai Rekam"
                         btnToggleRecord.background = createRoundedBackground(Color.parseColor("#10B981"), Color.TRANSPARENT, dpToPx(10))
                         btnStopSave.visibility = View.GONE
                         btnCancelRecord.visibility = View.GONE
                         tvHelperTip.visibility = View.VISIBLE
 
-                        tvStatus.text = "Standby (Siaga)"
+                        tvStatus.text = "Siaga"
                         tvStatus.setTextColor(Color.parseColor("#38BDF8"))
                         tvExpandedTimer.setTextColor(Color.parseColor("#38BDF8"))
                     }
                 } else {
-                    // Service is null -> Standby mode
                     isRecording = false
                     isPaused = false
+                    collapsedLayout.background = createRoundedBackground(Color.parseColor("#F00F172A"), Color.parseColor("#38BDF8"), dpToPx(24))
                     tvTimer.text = "Siap"
                     tvExpandedTimer.text = "00:00"
                     ivStatusDot.setImageDrawable(createCircleDrawable(Color.parseColor("#10B981")))
-                    tvBadge.text = " 🔊 Tab Siap"
+                    tvBadge.text = " • Siap"
                     tvBadge.setTextColor(Color.parseColor("#38BDF8"))
 
-                    btnToggleRecord.text = "▶ Mulai Rekam Audio Tab"
+                    btnToggleRecord.text = "▶ Mulai Rekam"
                     btnToggleRecord.background = createRoundedBackground(Color.parseColor("#10B981"), Color.TRANSPARENT, dpToPx(10))
                     btnStopSave.visibility = View.GONE
                     btnCancelRecord.visibility = View.GONE
                     tvHelperTip.visibility = View.VISIBLE
 
-                    tvStatus.text = "Standby (Siaga)"
+                    tvStatus.text = "Siaga"
                     tvStatus.setTextColor(Color.parseColor("#38BDF8"))
                     tvExpandedTimer.setTextColor(Color.parseColor("#38BDF8"))
                 }

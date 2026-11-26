@@ -6,10 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,9 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -39,9 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -52,14 +46,11 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.service.AudioRecorderService
-import com.example.ui.screens.FloatingSettingsScreen
+import com.example.ui.screens.RecorderScreen
 import com.example.ui.screens.RecordingsScreen
-import com.example.ui.screens.StudioBrowserScreen
 import com.example.ui.theme.StudioDarkSurface
 import com.example.ui.theme.StudioPrimary
 import com.example.ui.theme.StudioTextMuted
-import com.example.ui.theme.StudioTextSecondary
 import com.example.ui.theme.WebAudioTheme
 import com.example.ui.viewmodel.AppScreen
 import com.example.ui.viewmodel.MainViewModel
@@ -124,7 +115,7 @@ fun MainScreenRoot(
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             viewModel.setMediaProjectionData(result.resultCode, result.data!!)
         } else {
-            viewModel.showSnack("Perekaman audio browser memerlukan izin capture audio sistem.")
+            viewModel.showSnack("Perekaman audio internal memerlukan izin capture audio sistem.")
         }
     }
 
@@ -142,7 +133,6 @@ fun MainScreenRoot(
     ) { perms ->
         val audioGranted = perms[Manifest.permission.RECORD_AUDIO] == true
         if (audioGranted && !isMediaProjectionReady) {
-            // Automatically prompt for system internal audio capture on first launch
             requestMediaProjectionPrompt()
         }
     }
@@ -176,10 +166,9 @@ fun MainScreenRoot(
         }
     }
 
-    // Handle back button on secondary screens
-    if (currentScreen != AppScreen.STUDIO_BROWSER) {
+    if (currentScreen != AppScreen.RECORDER) {
         BackHandler {
-            viewModel.setScreen(AppScreen.STUDIO_BROWSER)
+            viewModel.setScreen(AppScreen.RECORDER)
         }
     }
 
@@ -195,10 +184,10 @@ fun MainScreenRoot(
                     .testTag("main_navigation_bar")
             ) {
                 NavigationBarItem(
-                    selected = currentScreen == AppScreen.STUDIO_BROWSER,
-                    onClick = { viewModel.setScreen(AppScreen.STUDIO_BROWSER) },
-                    icon = { Icon(Icons.Default.Language, contentDescription = "Studio Web") },
-                    label = { Text("Studio Web", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    selected = currentScreen == AppScreen.RECORDER,
+                    onClick = { viewModel.setScreen(AppScreen.RECORDER) },
+                    icon = { Icon(Icons.Default.Layers, contentDescription = "Perekam") },
+                    label = { Text("Perekam", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = Color(0xFF0F172A),
                         selectedTextColor = StudioPrimary,
@@ -206,14 +195,14 @@ fun MainScreenRoot(
                         unselectedIconColor = StudioTextMuted,
                         unselectedTextColor = StudioTextMuted
                     ),
-                    modifier = Modifier.testTag("nav_tab_studio")
+                    modifier = Modifier.testTag("nav_tab_recorder")
                 )
 
                 NavigationBarItem(
                     selected = currentScreen == AppScreen.RECORDINGS,
                     onClick = { viewModel.setScreen(AppScreen.RECORDINGS) },
-                    icon = { Icon(Icons.Default.GraphicEq, contentDescription = "Rekaman HP") },
-                    label = { Text("Rekaman HP", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    icon = { Icon(Icons.Default.GraphicEq, contentDescription = "Rekaman") },
+                    label = { Text("Rekaman", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = Color(0xFF0F172A),
                         selectedTextColor = StudioPrimary,
@@ -222,21 +211,6 @@ fun MainScreenRoot(
                         unselectedTextColor = StudioTextMuted
                     ),
                     modifier = Modifier.testTag("nav_tab_recordings")
-                )
-
-                NavigationBarItem(
-                    selected = currentScreen == AppScreen.FLOATING_OVERLAY,
-                    onClick = { viewModel.setScreen(AppScreen.FLOATING_OVERLAY) },
-                    icon = { Icon(Icons.Default.Layers, contentDescription = "Floating Mode") },
-                    label = { Text("Floating Mode", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = Color(0xFF0F172A),
-                        selectedTextColor = StudioPrimary,
-                        indicatorColor = StudioPrimary,
-                        unselectedIconColor = StudioTextMuted,
-                        unselectedTextColor = StudioTextMuted
-                    ),
-                    modifier = Modifier.testTag("nav_tab_overlay")
                 )
             }
         }
@@ -248,36 +222,17 @@ fun MainScreenRoot(
                 .padding(innerPadding)
         ) { screen ->
             when (screen) {
-                AppScreen.STUDIO_BROWSER -> {
-                    StudioBrowserScreen(
+                AppScreen.RECORDER -> {
+                    RecorderScreen(
                         viewModel = viewModel,
                         onRequestMediaProjection = {
                             requestMediaProjectionPrompt()
-                        },
-                        onRequestOverlay = {
-                            if (!viewModel.hasOverlayPermission()) {
-                                val intent = Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:${context.packageName}")
-                                )
-                                context.startActivity(intent)
-                            } else {
-                                viewModel.toggleFloatingOverlay()
-                            }
                         }
                     )
                 }
                 AppScreen.RECORDINGS -> {
                     RecordingsScreen(
                         viewModel = viewModel
-                    )
-                }
-                AppScreen.FLOATING_OVERLAY -> {
-                    FloatingSettingsScreen(
-                        viewModel = viewModel,
-                        onRequestMediaProjection = {
-                            requestMediaProjectionPrompt()
-                        }
                     )
                 }
             }

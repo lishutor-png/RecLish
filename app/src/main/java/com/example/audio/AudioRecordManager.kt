@@ -4,10 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.SystemClock
@@ -23,9 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import kotlin.math.pow
 import kotlin.math.sqrt
-import kotlin.math.tanh
 
 enum class RecordingStatus {
     IDLE, RECORDING, PAUSED, FINISHED, ERROR
@@ -51,30 +49,31 @@ class AudioRecordManager(private val context: Context) {
     private val _recorderState = MutableStateFlow(RecorderState())
     val recorderState: StateFlow<RecorderState> = _recorderState.asStateFlow()
 
-    // Internal Audio Capture via AudioRecord
-    private var internalAudioRecord: AudioRecord? = null
+    private var audioRecord: AudioRecord? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
     private var captureThread: Thread? = null
-    @Volatile private var isCapturingInternal = false
+    @Volatile private var isCapturing = false
     @Volatile private var isCapturePaused = false
-
-    // Direct MediaRecorder for Mic
-    private var mediaRecorder: MediaRecorder? = null
+    private var captureChannels = 2
 
     private var startTimeMs = 0L
     private var accumulatedDurationMs = 0L
     private var timerJob: Job? = null
     private var targetOutputFile: File? = null
     private var tempPcmFile: File? = null
-    private var tempMicM4aFile: File? = null
 
     companion object {
+        const val SAMPLE_RATE = 44100
+        const val MP3_BITRATE_KBPS = 192
         var mediaProjection: MediaProjection? = null
     }
 
     /**
      * Starts audio recording.
-     * When source is BROWSER_INTERNAL, STRICTLY captures internal system/browser audio output.
-     * NEVER silently falls back to microphone.
+     * - [AudioCaptureSource.BROWSER_INTERNAL] uses [AudioPlaybackCaptureConfiguration] + [AudioRecord]
+     *   at natural 1:1 unity gain (no amplification, limiter, or aggressive DSP on music).
+     * - [AudioCaptureSource.MICROPHONE] uses [AudioRecord] with optional lightweight platform
+     *   [NoiseSuppressor] when available, also at natural 1:1 level without amplification/clipping.
      */
     @SuppressLint("MissingPermission")
     suspend fun startRecording(
@@ -97,7 +96,7 @@ class AudioRecordManager(private val context: Context) {
             if (mediaProjection == null) {
                 _recorderState.value = RecorderState(
                     status = RecordingStatus.ERROR,
-                    errorMessage = "Izin audio sistem / browser belum aktif. Silakan izinkan akses capture audio sistem."
+                    errorMessage = "Izin tangkap audio sistem belum aktif. Aktifkan izin terlebih dahulu."
                 )
                 return@withContext false
             }
@@ -113,11 +112,10 @@ class AudioRecordManager(private val context: Context) {
 
             startTimeMs = SystemClock.elapsedRealtime()
             accumulatedDurationMs = 0L
-            startTimerAndMeter()
+            startTimer()
 
-            return@withContext startInternalCapture(outputFile, format)
+            return@withContext startInternalCapture()
         } else {
-            // Microphone mode
             _recorderState.value = RecorderState(
                 status = RecordingStatus.RECORDING,
                 durationMs = 0L,
@@ -129,31 +127,29 @@ class AudioRecordManager(private val context: Context) {
 
             startTimeMs = SystemClock.elapsedRealtime()
             accumulatedDurationMs = 0L
-            startTimerAndMeter()
+            startTimer()
 
-            return@withContext startMediaRecorderCapture(outputFile, format)
+            return@withContext startMicrophoneCapture()
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun startInternalCapture(outputFile: File, format: String): Boolean {
+    private fun startInternalCapture(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
         val projection = mediaProjection ?: run {
             _recorderState.value = _recorderState.value.copy(
                 status = RecordingStatus.ERROR,
-                errorMessage = "MediaProjection belum siap untuk merekam audio browser."
+                errorMessage = "MediaProjection belum siap untuk merekam audio internal."
             )
             return false
         }
 
         try {
-            val sampleRate = 44100
             val channelConfig = AudioFormat.CHANNEL_IN_STEREO
             val audioFormat = AudioFormat.ENCODING_PCM_16BIT
-            val minBufferSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
+            val minBufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, channelConfig, audioFormat)
             val bufferSize = minBufferSize.coerceAtLeast(16384)
 
-            // Capture all browser audio usages: media, games, and web audio contexts
             val playbackCaptureConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
@@ -165,7 +161,7 @@ class AudioRecordManager(private val context: Context) {
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setEncoding(audioFormat)
-                        .setSampleRate(sampleRate)
+                        .setSampleRate(SAMPLE_RATE)
                         .setChannelMask(channelConfig)
                         .build()
                 )
@@ -173,6 +169,7 @@ class AudioRecordManager(private val context: Context) {
                 .build()
 
             if (record.state != AudioRecord.STATE_INITIALIZED) {
+                record.release()
                 _recorderState.value = _recorderState.value.copy(
                     status = RecordingStatus.ERROR,
                     errorMessage = "Gagal menginisialisasi perekam audio internal (STATE_UNINITIALIZED)."
@@ -180,94 +177,102 @@ class AudioRecordManager(private val context: Context) {
                 return false
             }
 
-            internalAudioRecord = record
-            tempPcmFile = File(context.cacheDir, "temp_rec_${System.currentTimeMillis()}.pcm")
-            record.startRecording()
-            isCapturingInternal = true
-            isCapturePaused = false
-
-            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-
-            captureThread = Thread({
-                val buffer = ByteArray(bufferSize)
-                val out = FileOutputStream(tempPcmFile)
-                var lastVolCheckMs = 0L
-                var effectiveGain = computeEffectiveGain(audioManager)
-                try {
-                    while (isCapturingInternal) {
-                        if (isCapturePaused) {
-                            Thread.sleep(50)
-                            continue
-                        }
-                        val read = internalAudioRecord?.read(buffer, 0, buffer.size) ?: 0
-                        if (read > 0) {
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastVolCheckMs >= 80L) {
-                                effectiveGain = computeEffectiveGain(audioManager)
-                                lastVolCheckMs = now
-                            }
-                            if (effectiveGain != 1.0f) {
-                                applyGainAndLimiter(buffer, read, effectiveGain)
-                            }
-                            out.write(buffer, 0, read)
-                            // Compute amplitude directly from processed audio stream
-                            computePcmAmplitude(buffer, read)
-                        }
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                } finally {
-                    try { out.close() } catch (ignored: Exception) {}
-                }
-            }, "InternalAudioCaptureThread").apply { start() }
-
+            captureChannels = 2
+            audioRecord = record
+            noiseSuppressor = null
+            startPcmCaptureThread(record, bufferSize, "InternalAudioCaptureThread")
             return true
         } catch (e: Exception) {
             e.printStackTrace()
             _recorderState.value = _recorderState.value.copy(
                 status = RecordingStatus.ERROR,
-                errorMessage = "Gagal merekam audio browser: ${e.message}"
+                errorMessage = "Gagal merekam audio internal: ${e.message}"
             )
             return false
         }
     }
 
-    private fun computeEffectiveGain(audioManager: AudioManager): Float {
-        val followVolume = AudioPreferences.isFollowDeviceVolume(context)
-        val boost = AudioPreferences.getBoostMultiplier(context)
-        if (!followVolume) return boost
-        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        val ratio = (current.toFloat() / max.toFloat()).coerceIn(0f, 1f)
-        if (ratio <= 0.001f) return 0f
-        return ratio.toDouble().pow(0.75).toFloat() * boost
+    @SuppressLint("MissingPermission")
+    private fun startMicrophoneCapture(): Boolean {
+        try {
+            val channelConfig = AudioFormat.CHANNEL_IN_MONO
+            val audioFormat = AudioFormat.ENCODING_PCM_16BIT
+            val minBufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, channelConfig, audioFormat)
+            val bufferSize = minBufferSize.coerceAtLeast(8192)
+
+            val record = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                SAMPLE_RATE,
+                channelConfig,
+                audioFormat,
+                bufferSize
+            )
+
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                record.release()
+                _recorderState.value = _recorderState.value.copy(
+                    status = RecordingStatus.ERROR,
+                    errorMessage = "Gagal menginisialisasi mikrofon (STATE_UNINITIALIZED)."
+                )
+                return false
+            }
+
+            // Attach lightweight platform NoiseSuppressor if available and enabled
+            noiseSuppressor = if (AudioPreferences.isMicNoiseSuppressorEnabled(context) && NoiseSuppressor.isAvailable()) {
+                try {
+                    NoiseSuppressor.create(record.audioSessionId)?.apply {
+                        enabled = true
+                    }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    null
+                }
+            } else {
+                null
+            }
+
+            captureChannels = 1
+            audioRecord = record
+            startPcmCaptureThread(record, bufferSize, "MicrophoneAudioCaptureThread")
+            return true
+        } catch (e: Exception) {
+            e.printStackTrace()
+            _recorderState.value = _recorderState.value.copy(
+                status = RecordingStatus.ERROR,
+                errorMessage = "Gagal memulai mikrofon: ${e.message}"
+            )
+            return false
+        }
     }
 
-    private fun applyGainAndLimiter(buffer: ByteArray, length: Int, gain: Float) {
-        if (gain == 0f) {
-            for (i in 0 until length) {
-                buffer[i] = 0
+    private fun startPcmCaptureThread(record: AudioRecord, bufferSize: Int, threadName: String) {
+        tempPcmFile = File(context.cacheDir, "temp_rec_${System.currentTimeMillis()}.pcm")
+        record.startRecording()
+        isCapturing = true
+        isCapturePaused = false
+
+        captureThread = Thread({
+            val buffer = ByteArray(bufferSize)
+            val out = FileOutputStream(tempPcmFile)
+            try {
+                while (isCapturing) {
+                    if (isCapturePaused) {
+                        Thread.sleep(50)
+                        continue
+                    }
+                    val read = audioRecord?.read(buffer, 0, buffer.size) ?: 0
+                    if (read > 0) {
+                        // Write unmodified natural 16-bit PCM directly (no gain boost or limiter)
+                        out.write(buffer, 0, read)
+                        computePcmAmplitude(buffer, read)
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            } finally {
+                try { out.close() } catch (_: Exception) {}
             }
-            return
-        }
-        val limit = 28000f
-        val headroom = 32767f - limit
-        for (i in 0 until length - 1 step 2) {
-            val low = buffer[i].toInt() and 0xFF
-            val high = buffer[i + 1].toInt()
-            val sample = (high shl 8) or low
-            var amplified = sample * gain
-            if (amplified > limit) {
-                val excess = (amplified - limit) / 32768f
-                amplified = limit + headroom * tanh((excess * 2.0f).toDouble()).toFloat()
-            } else if (amplified < -limit) {
-                val excess = (-amplified - limit) / 32768f
-                amplified = -(limit + headroom * tanh((excess * 2.0f).toDouble()).toFloat())
-            }
-            val finalSample = amplified.toInt().coerceIn(-32768, 32767)
-            buffer[i] = (finalSample and 0xFF).toByte()
-            buffer[i + 1] = ((finalSample shr 8) and 0xFF).toByte()
-        }
+        }, threadName).apply { start() }
     }
 
     private fun computePcmAmplitude(buffer: ByteArray, length: Int) {
@@ -283,59 +288,10 @@ class AudioRecordManager(private val context: Context) {
         _recorderState.value = _recorderState.value.copy(amplitude = normalized)
     }
 
-    @SuppressLint("MissingPermission")
-    private fun startMediaRecorderCapture(outputFile: File, format: String): Boolean {
-        try {
-            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(context)
-            } else {
-                @Suppress("DEPRECATION")
-                MediaRecorder()
-            }
-            mediaRecorder = recorder
-
-            val actualOutputFile = if (format.equals("M4A", ignoreCase = true)) {
-                tempMicM4aFile = null
-                outputFile
-            } else {
-                File(context.cacheDir, "temp_mic_${System.currentTimeMillis()}.m4a").also {
-                    tempMicM4aFile = it
-                }
-            }
-
-            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            recorder.setAudioEncodingBitRate(192000)
-            recorder.setAudioSamplingRate(44100)
-            recorder.setOutputFile(actualOutputFile.absolutePath)
-            recorder.prepare()
-            recorder.start()
-
-            return true
-        } catch (e: Exception) {
-            e.printStackTrace()
-            _recorderState.value = _recorderState.value.copy(
-                status = RecordingStatus.ERROR,
-                errorMessage = "Gagal memulai mikrofon: ${e.message}"
-            )
-            return false
-        }
-    }
-
     fun pauseRecording() {
         if (_recorderState.value.status != RecordingStatus.RECORDING) return
-
         accumulatedDurationMs += SystemClock.elapsedRealtime() - startTimeMs
-        if (isCapturingInternal) {
-            isCapturePaused = true
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                mediaRecorder?.pause()
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
+        isCapturePaused = true
         _recorderState.value = _recorderState.value.copy(
             status = RecordingStatus.PAUSED,
             amplitude = 0f
@@ -344,17 +300,8 @@ class AudioRecordManager(private val context: Context) {
 
     fun resumeRecording() {
         if (_recorderState.value.status != RecordingStatus.PAUSED) return
-
         startTimeMs = SystemClock.elapsedRealtime()
-        if (isCapturingInternal) {
-            isCapturePaused = false
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                mediaRecorder?.resume()
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
+        isCapturePaused = false
         _recorderState.value = _recorderState.value.copy(
             status = RecordingStatus.RECORDING
         )
@@ -373,33 +320,24 @@ class AudioRecordManager(private val context: Context) {
         }
 
         val targetFormat = _recorderState.value.format.uppercase()
-        val wasInternal = isCapturingInternal
-        val hadMediaRecorder = mediaRecorder != null
+        val channels = captureChannels
 
-        // Clean up internal capture
-        if (wasInternal) {
-            isCapturingInternal = false
+        if (isCapturing) {
+            isCapturing = false
             try {
                 captureThread?.join(500)
-            } catch (ignored: Exception) {}
-            try {
-                internalAudioRecord?.stop()
-                internalAudioRecord?.release()
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-            internalAudioRecord = null
+            } catch (_: Exception) {}
+            releaseAudioResources()
 
-            // Encode processed PCM into genuine target format (MP3, M4A, or WAV)
             val pcm = tempPcmFile
             val target = targetOutputFile
             if (pcm != null && pcm.exists() && target != null) {
                 try {
                     when (targetFormat) {
-                        "WAV" -> AudioFormatHelper.writeWavHeader(pcm, target, 44100, 2, 16)
-                        "M4A" -> AudioFormatHelper.encodePcmToM4a(pcm, target, 44100, 2)
+                        "WAV" -> AudioFormatHelper.writeWavHeader(pcm, target, SAMPLE_RATE, channels, 16)
+                        "M4A" -> AudioFormatHelper.encodePcmToM4a(pcm, target, SAMPLE_RATE, channels)
                         else -> {
-                            AudioFormatHelper.encodePcmToMp3(pcm, target, 44100, 2)
+                            AudioFormatHelper.encodePcmToMp3(pcm, target, SAMPLE_RATE, channels, MP3_BITRATE_KBPS)
                             AudioFormatHelper.attachMp3Metadata(target, target.nameWithoutExtension)
                         }
                     }
@@ -415,44 +353,8 @@ class AudioRecordManager(private val context: Context) {
                     tempPcmFile = null
                 }
             }
-        }
-
-        // Clean up MediaRecorder
-        try {
-            mediaRecorder?.stop()
-            mediaRecorder?.release()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        } finally {
-            mediaRecorder = null
-        }
-
-        // Convert temporary M4A microphone capture when target format is MP3 or WAV
-        val micM4a = tempMicM4aFile
-        val target = targetOutputFile
-        if (!wasInternal && hadMediaRecorder && micM4a != null && micM4a.exists() && target != null) {
-            val decodedPcm = File(context.cacheDir, "temp_mic_pcm_${System.currentTimeMillis()}.pcm")
-            try {
-                val (sampleRate, channels) = AudioFormatHelper.decodeAudioToPcm(micM4a, decodedPcm)
-                when (targetFormat) {
-                    "WAV" -> AudioFormatHelper.writeWavHeader(decodedPcm, target, sampleRate, channels, 16)
-                    else -> {
-                        AudioFormatHelper.encodePcmToMp3(decodedPcm, target, sampleRate, channels)
-                        AudioFormatHelper.attachMp3Metadata(target, target.nameWithoutExtension)
-                    }
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-                if (target.exists()) target.delete()
-                _recorderState.value = _recorderState.value.copy(
-                    status = RecordingStatus.ERROR,
-                    errorMessage = "Gagal mengonversi rekaman mikrofon ke $targetFormat: ${e.message}"
-                )
-            } finally {
-                micM4a.delete()
-                decodedPcm.delete()
-                tempMicM4aFile = null
-            }
+        } else {
+            releaseAudioResources()
         }
 
         val completedFile = targetOutputFile?.takeIf { it.exists() && it.length() > 0L }
@@ -473,70 +375,42 @@ class AudioRecordManager(private val context: Context) {
         timerJob?.cancel()
         timerJob = null
 
-        // Clean up internal capture
-        if (isCapturingInternal) {
-            isCapturingInternal = false
+        if (isCapturing) {
+            isCapturing = false
             try {
                 captureThread?.join(500)
-            } catch (ignored: Exception) {}
-            try {
-                internalAudioRecord?.stop()
-                internalAudioRecord?.release()
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-            internalAudioRecord = null
-
-            // Delete temporary pcm file without converting
-            tempPcmFile?.let {
-                if (it.exists()) it.delete()
-            }
+            } catch (_: Exception) {}
         }
+        releaseAudioResources()
 
-        // Clean up MediaRecorder
-        try {
-            mediaRecorder?.stop()
-            mediaRecorder?.release()
-        } catch (e: Exception) {
-            // ignore
-        } finally {
-            mediaRecorder = null
-        }
-
-        // Delete temporary mic file if partially written
-        tempMicM4aFile?.let {
-            if (it.exists()) it.delete()
-        }
-
-        // Delete target output file if partially written
-        targetOutputFile?.let {
-            if (it.exists()) it.delete()
-        }
+        tempPcmFile?.let { if (it.exists()) it.delete() }
+        targetOutputFile?.let { if (it.exists()) it.delete() }
 
         reset()
     }
 
-    private fun startTimerAndMeter() {
+    private fun releaseAudioResources() {
+        try {
+            noiseSuppressor?.release()
+        } catch (_: Exception) {}
+        noiseSuppressor = null
+
+        try {
+            audioRecord?.stop()
+        } catch (_: Exception) {}
+        try {
+            audioRecord?.release()
+        } catch (_: Exception) {}
+        audioRecord = null
+    }
+
+    private fun startTimer() {
         timerJob?.cancel()
         timerJob = scope.launch {
             while (isActive) {
                 if (_recorderState.value.status == RecordingStatus.RECORDING) {
                     val currentDur = accumulatedDurationMs + (SystemClock.elapsedRealtime() - startTimeMs)
-                    val amp = if (mediaRecorder != null) {
-                        try {
-                            val maxAmp = mediaRecorder?.maxAmplitude ?: 0
-                            (maxAmp / 32768f).coerceIn(0f, 1f)
-                        } catch (e: Exception) {
-                            _recorderState.value.amplitude
-                        }
-                    } else {
-                        _recorderState.value.amplitude
-                    }
-
-                    _recorderState.value = _recorderState.value.copy(
-                        durationMs = currentDur,
-                        amplitude = amp
-                    )
+                    _recorderState.value = _recorderState.value.copy(durationMs = currentDur)
                 }
                 delay(80)
             }
@@ -547,6 +421,5 @@ class AudioRecordManager(private val context: Context) {
         _recorderState.value = RecorderState()
         targetOutputFile = null
         tempPcmFile = null
-        tempMicM4aFile = null
     }
 }

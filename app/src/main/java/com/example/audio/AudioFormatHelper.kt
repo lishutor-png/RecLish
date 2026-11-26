@@ -439,7 +439,7 @@ object AudioFormatHelper {
             val artist = "RecLish".toByteArray(Charsets.ISO_8859_1)
             System.arraycopy(artist, 0, tag, 33, minOf(30, artist.size))
             // Album (30 bytes)
-            val album = "Browser Audio".toByteArray(Charsets.ISO_8859_1)
+            val album = "RecLish Audio".toByteArray(Charsets.ISO_8859_1)
             System.arraycopy(album, 0, tag, 63, minOf(30, album.size))
             raf.write(tag)
             raf.close()

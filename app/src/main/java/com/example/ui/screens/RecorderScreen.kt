@@ -1,6 +1,12 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -34,10 +41,12 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -51,11 +60,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.AudioCaptureSource
 import com.example.audio.RecordingStatus
@@ -78,13 +91,53 @@ fun RecorderScreen(
     onRequestMediaProjection: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val recorderState by viewModel.recorderState.collectAsStateWithLifecycle()
     val selectedFormat by viewModel.selectedFormat.collectAsStateWithLifecycle()
     val selectedSource by viewModel.selectedSource.collectAsStateWithLifecycle()
     val isOverlayActive by viewModel.isOverlayActive.collectAsStateWithLifecycle()
     val isMediaProjectionReady by viewModel.isMediaProjectionReady.collectAsStateWithLifecycle()
     val micNoiseSuppressorEnabled by viewModel.micNoiseSuppressorEnabled.collectAsStateWithLifecycle()
-    val hasOverlayPermission = viewModel.hasOverlayPermission()
+    val postVolumeOptimizeEnabled by viewModel.postVolumeOptimizeEnabled.collectAsStateWithLifecycle()
+    val postNoiseReductionEnabled by viewModel.postNoiseReductionEnabled.collectAsStateWithLifecycle()
+    val hasOverlayPermission by viewModel.hasOverlayPermission.collectAsStateWithLifecycle()
+
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (viewModel.refreshOverlayPermission()) {
+            if (!viewModel.isOverlayActive.value) {
+                viewModel.toggleFloatingOverlay()
+            } else {
+                viewModel.showSnack("Izin floating bubble aktif!")
+            }
+        }
+    }
+
+    val openOverlaySettings: () -> Unit = {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        )
+        try {
+            overlayPermissionLauncher.launch(intent)
+        } catch (_: Exception) {
+            viewModel.openOverlayPermissionSettings()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshOverlayPermission()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     Column(
         modifier = modifier
@@ -243,8 +296,8 @@ fun RecorderScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .clickable {
-                                if (!hasOverlayPermission) {
-                                    viewModel.openOverlayPermissionSettings()
+                                if (!viewModel.refreshOverlayPermission()) {
+                                    openOverlaySettings()
                                 } else {
                                     viewModel.toggleFloatingOverlay()
                                 }
@@ -290,8 +343,8 @@ fun RecorderScreen(
                 // Primary Bubble Action Button (never launches any browser)
                 Button(
                     onClick = {
-                        if (!hasOverlayPermission) {
-                            viewModel.openOverlayPermissionSettings()
+                        if (!viewModel.refreshOverlayPermission()) {
+                            openOverlaySettings()
                         } else {
                             viewModel.toggleFloatingOverlay()
                         }
@@ -390,7 +443,36 @@ fun RecorderScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (recorderState.status == RecordingStatus.IDLE) {
+                    if (recorderState.status == RecordingStatus.PROCESSING) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = StudioPrimary.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, StudioPrimary.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("banner_processing_audio")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    color = StudioPrimary,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Mengolah volume & meredam noise listrik...",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = StudioPrimary
+                                )
+                            }
+                        }
+                    } else if (recorderState.status == RecordingStatus.IDLE) {
                         Button(
                             onClick = {
                                 if (selectedSource == AudioCaptureSource.BROWSER_INTERNAL && !isMediaProjectionReady) {
@@ -732,6 +814,135 @@ fun RecorderScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // 5.5. POST-RECORDING AUDIO ENHANCEMENT CARD (Anti-Clip Volume & Electrical Noise Reduction)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = StudioDarkSurface),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, Color(0xFF26334D), RoundedCornerShape(16.dp))
+                .testTag("card_post_processing_settings")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.AutoFixHigh,
+                        contentDescription = null,
+                        tint = StudioPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Pengolahan Hasil Rekaman (Otomatis)",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = StudioTextPrimary
+                    )
+                }
+
+                Text(
+                    text = "Mengolah rekaman setelah berhenti agar suara lebih lantang tanpa pecah serta bersih dari dengung kebocoran listrik.",
+                    fontSize = 11.5.sp,
+                    color = StudioTextSecondary
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioDarkCard,
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = null,
+                            tint = StudioSuccessGreen,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Naikkan Volume (Anti-Pecah)",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = StudioTextPrimary
+                            )
+                            Text(
+                                text = "Normalisasi kenyaringan & limiter halus agar tidak clipping/distorsi",
+                                fontSize = 10.5.sp,
+                                color = StudioTextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = postVolumeOptimizeEnabled,
+                            enabled = recorderState.status == RecordingStatus.IDLE,
+                            onCheckedChange = { viewModel.setPostVolumeOptimizeEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = StudioSuccessGreen,
+                                checkedTrackColor = StudioSuccessGreen.copy(alpha = 0.4f),
+                                uncheckedThumbColor = StudioTextMuted,
+                                uncheckedTrackColor = Color(0xFF1E293B)
+                            ),
+                            modifier = Modifier.testTag("switch_post_volume_optimize")
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioDarkCard,
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.GraphicEq,
+                            contentDescription = null,
+                            tint = StudioPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Noise Reduction & Anti Kebocoran Listrik",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = StudioTextPrimary
+                            )
+                            Text(
+                                text = "Meredam dengung listrik 50/60 Hz & desis di sela-sela jeda rekaman",
+                                fontSize = 10.5.sp,
+                                color = StudioTextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = postNoiseReductionEnabled,
+                            enabled = recorderState.status == RecordingStatus.IDLE,
+                            onCheckedChange = { viewModel.setPostNoiseReductionEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = StudioPrimary,
+                                checkedTrackColor = StudioPrimary.copy(alpha = 0.4f),
+                                uncheckedThumbColor = StudioTextMuted,
+                                uncheckedTrackColor = Color(0xFF1E293B)
+                            ),
+                            modifier = Modifier.testTag("switch_post_noise_reduction")
+                        )
                     }
                 }
             }

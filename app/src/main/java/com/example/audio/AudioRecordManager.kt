@@ -26,7 +26,7 @@ import java.io.FileOutputStream
 import kotlin.math.sqrt
 
 enum class RecordingStatus {
-    IDLE, RECORDING, PAUSED, FINISHED, ERROR
+    IDLE, RECORDING, PAUSED, PROCESSING, FINISHED, ERROR
 }
 
 enum class AudioCaptureSource {
@@ -332,12 +332,38 @@ class AudioRecordManager(private val context: Context) {
             val pcm = tempPcmFile
             val target = targetOutputFile
             if (pcm != null && pcm.exists() && target != null) {
+                var processedPcm: File? = null
                 try {
+                    val options = AudioEnhancementOptions(
+                        boostVolumeAntiClip = AudioPreferences.isPostVolumeOptimizeEnabled(context),
+                        reduceElectricalNoise = AudioPreferences.isPostNoiseReductionEnabled(context)
+                    )
+                    _recorderState.value = _recorderState.value.copy(
+                        status = RecordingStatus.PROCESSING,
+                        durationMs = finalDurationMs,
+                        amplitude = 0f
+                    )
+
+                    val pcmForEncoding = if ((options.boostVolumeAntiClip || options.reduceElectricalNoise) && pcm.length() > 0L) {
+                        File(context.cacheDir, "temp_proc_${System.currentTimeMillis()}.pcm").also { outPcm ->
+                            processedPcm = outPcm
+                            AudioPostProcessor.processPcm(
+                                rawPcmFile = pcm,
+                                targetPcmFile = outPcm,
+                                sampleRate = SAMPLE_RATE,
+                                channels = channels,
+                                options = options
+                            )
+                        }
+                    } else {
+                        pcm
+                    }
+
                     when (targetFormat) {
-                        "WAV" -> AudioFormatHelper.writeWavHeader(pcm, target, SAMPLE_RATE, channels, 16)
-                        "M4A" -> AudioFormatHelper.encodePcmToM4a(pcm, target, SAMPLE_RATE, channels)
+                        "WAV" -> AudioFormatHelper.writeWavHeader(pcmForEncoding, target, SAMPLE_RATE, channels, 16)
+                        "M4A" -> AudioFormatHelper.encodePcmToM4a(pcmForEncoding, target, SAMPLE_RATE, channels)
                         else -> {
-                            AudioFormatHelper.encodePcmToMp3(pcm, target, SAMPLE_RATE, channels, MP3_BITRATE_KBPS)
+                            AudioFormatHelper.encodePcmToMp3(pcmForEncoding, target, SAMPLE_RATE, channels, MP3_BITRATE_KBPS)
                             AudioFormatHelper.attachMp3Metadata(target, target.nameWithoutExtension)
                         }
                     }
@@ -350,6 +376,7 @@ class AudioRecordManager(private val context: Context) {
                     )
                 } finally {
                     pcm.delete()
+                    processedPcm?.let { if (it.exists()) it.delete() }
                     tempPcmFile = null
                 }
             }

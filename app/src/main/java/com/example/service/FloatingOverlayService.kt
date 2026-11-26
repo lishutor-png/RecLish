@@ -386,6 +386,9 @@ class FloatingOverlayService : Service() {
                     }
                     startService(resumeIntent)
                 }
+                RecordingStatus.PROCESSING -> {
+                    Toast.makeText(this, "Sedang mengolah audio...", Toast.LENGTH_SHORT).show()
+                }
                 else -> {
                     val startIntent = Intent(this, AudioRecorderService::class.java).apply {
                         action = AudioRecorderService.ACTION_START
@@ -524,6 +527,21 @@ class FloatingOverlayService : Service() {
                         tvStatus.text = "Rekaman Dijeda"
                         tvStatus.setTextColor(Color.parseColor("#F59E0B"))
                         tvExpandedTimer.setTextColor(Color.parseColor("#F59E0B"))
+                    } else if (state.status == RecordingStatus.PROCESSING) {
+                        collapsedLayout.background = createRoundedBackground(Color.parseColor("#F00F172A"), Color.parseColor("#818CF8"), dpToPx(24))
+                        ivStatusDot.setImageDrawable(createCircleDrawable(Color.parseColor("#818CF8")))
+                        tvBadge.text = " • Olah"
+                        tvBadge.setTextColor(Color.parseColor("#818CF8"))
+
+                        btnToggleRecord.text = "Mengolah Audio..."
+                        btnToggleRecord.background = createRoundedBackground(Color.parseColor("#334155"), Color.TRANSPARENT, dpToPx(10))
+                        btnStopSave.visibility = View.GONE
+                        btnCancelRecord.visibility = View.GONE
+                        tvHelperTip.visibility = View.GONE
+
+                        tvStatus.text = "Mengoptimalkan Volume & Anti-Noise..."
+                        tvStatus.setTextColor(Color.parseColor("#818CF8"))
+                        tvExpandedTimer.setTextColor(Color.parseColor("#818CF8"))
                     } else {
                         collapsedLayout.background = createRoundedBackground(Color.parseColor("#F00F172A"), Color.parseColor("#38BDF8"), dpToPx(24))
                         ivStatusDot.setImageDrawable(createCircleDrawable(Color.parseColor("#10B981")))

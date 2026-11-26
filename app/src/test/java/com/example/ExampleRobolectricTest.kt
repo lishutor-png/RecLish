@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.audio.AudioCaptureSource
@@ -7,6 +8,7 @@ import com.example.audio.AudioPreferences
 import com.example.audio.AudioRecordManager
 import com.example.audio.RecordingStatus
 import com.example.data.RecordingRepository
+import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSettings
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -72,5 +75,42 @@ class ExampleRobolectricTest {
     assertEquals(RecordingStatus.ERROR, manager.recorderState.value.status)
     assertEquals(44100, AudioRecordManager.SAMPLE_RATE)
     assertEquals(192, AudioRecordManager.MP3_BITRATE_KBPS)
+  }
+
+  @Test
+  fun `overlay permission state refreshes reactively and enables floating bubble toggle`() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    ShadowSettings.setCanDrawOverlays(false)
+    val viewModel = MainViewModel(app)
+
+    assertFalse(viewModel.hasOverlayPermission.value)
+    assertFalse(viewModel.toggleFloatingOverlay())
+
+    ShadowSettings.setCanDrawOverlays(true)
+    assertTrue(viewModel.refreshOverlayPermission())
+    assertTrue(viewModel.hasOverlayPermission.value)
+    assertTrue(viewModel.toggleFloatingOverlay())
+    assertTrue(viewModel.isOverlayActive.value)
+  }
+
+  @Test
+  fun `post processing preferences default enabled and update ViewModel state`() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    assertTrue(AudioPreferences.isPostVolumeOptimizeEnabled(app))
+    assertTrue(AudioPreferences.isPostNoiseReductionEnabled(app))
+
+    val viewModel = MainViewModel(app)
+    assertTrue(viewModel.postVolumeOptimizeEnabled.value)
+    assertTrue(viewModel.postNoiseReductionEnabled.value)
+
+    viewModel.setPostVolumeOptimizeEnabled(false)
+    viewModel.setPostNoiseReductionEnabled(false)
+    assertFalse(AudioPreferences.isPostVolumeOptimizeEnabled(app))
+    assertFalse(AudioPreferences.isPostNoiseReductionEnabled(app))
+    assertFalse(viewModel.postVolumeOptimizeEnabled.value)
+    assertFalse(viewModel.postNoiseReductionEnabled.value)
+
+    viewModel.setPostVolumeOptimizeEnabled(true)
+    viewModel.setPostNoiseReductionEnabled(true)
   }
 }

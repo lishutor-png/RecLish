@@ -79,7 +79,10 @@ class AudioRecorderService : Service() {
         // Observe recorder state to update ongoing notification
         scope.launch {
             audioRecordManager.recorderState.collect { state ->
-                if (state.status == RecordingStatus.RECORDING || state.status == RecordingStatus.PAUSED) {
+                if (state.status == RecordingStatus.RECORDING ||
+                    state.status == RecordingStatus.PAUSED ||
+                    state.status == RecordingStatus.PROCESSING
+                ) {
                     updateNotification(state)
                 }
             }
@@ -259,10 +262,10 @@ class AudioRecorderService : Service() {
         val secs = totalSecs % 60
         val timeStr = String.format(Locale.getDefault(), "%02d:%02d", mins, secs)
         val sourceLabel = if (state.activeSource == AudioCaptureSource.BROWSER_INTERNAL) "🔊 Audio Internal" else "🎙 Mikrofon"
-        val statusText = if (state.status == RecordingStatus.PAUSED) {
-            "Dijeda ($timeStr) • $sourceLabel"
-        } else {
-            "Sedang Merekam ($timeStr) • $sourceLabel"
+        val statusText = when (state.status) {
+            RecordingStatus.PAUSED -> "Dijeda ($timeStr) • $sourceLabel"
+            RecordingStatus.PROCESSING -> "Mengolah volume & anti-noise ($timeStr)..."
+            else -> "Sedang Merekam ($timeStr) • $sourceLabel"
         }
 
         val notification = buildNotification(statusText, isPaused = state.status == RecordingStatus.PAUSED)

@@ -420,6 +420,75 @@ object AudioFormatHelper {
     }
 
     /**
+     * Extracts 16-bit PCM payload directly from a RIFF/WAVE file without MediaCodec
+     * and returns `(sampleRate, channelCount)`.
+     */
+    fun extractWavPcm(wavFile: File, targetPcmFile: File): Pair<Int, Int> {
+        FileInputStream(wavFile).use { inp ->
+            val riffHeader = ByteArray(12)
+            check(inp.read(riffHeader) == 12) { "Header WAV tidak valid" }
+            val riff = String(riffHeader, 0, 4, Charsets.US_ASCII)
+            val wave = String(riffHeader, 8, 4, Charsets.US_ASCII)
+            check(riff == "RIFF" && wave == "WAVE") { "File bukan format WAV yang valid" }
+
+            var sampleRate = 44100
+            var channels = 2
+            var foundData = false
+            val chunkHeader = ByteArray(8)
+
+            while (inp.read(chunkHeader) == 8) {
+                val chunkId = String(chunkHeader, 0, 4, Charsets.US_ASCII)
+                val chunkSize = ((chunkHeader[4].toInt() and 0xFF)) or
+                    ((chunkHeader[5].toInt() and 0xFF) shl 8) or
+                    ((chunkHeader[6].toInt() and 0xFF) shl 16) or
+                    ((chunkHeader[7].toInt() and 0xFF) shl 24)
+
+                if (chunkId == "fmt " && chunkSize >= 16) {
+                    val fmtBytes = ByteArray(chunkSize)
+                    var readTotal = 0
+                    while (readTotal < chunkSize) {
+                        val r = inp.read(fmtBytes, readTotal, chunkSize - readTotal)
+                        if (r <= 0) break
+                        readTotal += r
+                    }
+                    if (readTotal >= 16) {
+                        channels = ((fmtBytes[2].toInt() and 0xFF)) or ((fmtBytes[3].toInt() and 0xFF) shl 8)
+                        sampleRate = ((fmtBytes[4].toInt() and 0xFF)) or
+                            ((fmtBytes[5].toInt() and 0xFF) shl 8) or
+                            ((fmtBytes[6].toInt() and 0xFF) shl 16) or
+                            ((fmtBytes[7].toInt() and 0xFF) shl 24)
+                    }
+                    if (chunkSize % 2 == 1) inp.skip(1)
+                } else if (chunkId == "data" && chunkSize > 0) {
+                    BufferedOutputStream(FileOutputStream(targetPcmFile)).use { out ->
+                        val buf = ByteArray(8192)
+                        var remaining = chunkSize.toLong()
+                        while (remaining > 0) {
+                            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                            val r = inp.read(buf, 0, toRead)
+                            if (r <= 0) break
+                            out.write(buf, 0, r)
+                            remaining -= r
+                        }
+                        out.flush()
+                    }
+                    foundData = true
+                    break
+                } else {
+                    var toSkip = chunkSize.toLong() + (if (chunkSize % 2 == 1) 1L else 0L)
+                    while (toSkip > 0) {
+                        val skipped = inp.skip(toSkip)
+                        if (skipped <= 0) break
+                        toSkip -= skipped
+                    }
+                }
+            }
+            check(foundData) { "Data PCM di dalam file WAV tidak ditemukan" }
+            return sampleRate to channels.coerceIn(1, 2)
+        }
+    }
+
+    /**
      * Appends an ID3v1 metadata tag (128 bytes) to an MP3 file so players detect title and artist.
      */
     fun attachMp3Metadata(file: File, title: String) {

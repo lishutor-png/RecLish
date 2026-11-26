@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AudioCaptureSource
+import com.example.audio.AudioEnhancementOptions
 import com.example.audio.AudioPlayerManager
 import com.example.audio.AudioPreferences
 import com.example.audio.PlaybackState
@@ -68,6 +69,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _micNoiseSuppressorEnabled = MutableStateFlow(AudioPreferences.isMicNoiseSuppressorEnabled(context))
     val micNoiseSuppressorEnabled: StateFlow<Boolean> = _micNoiseSuppressorEnabled.asStateFlow()
 
+    private val _postVolumeOptimizeEnabled = MutableStateFlow(AudioPreferences.isPostVolumeOptimizeEnabled(context))
+    val postVolumeOptimizeEnabled: StateFlow<Boolean> = _postVolumeOptimizeEnabled.asStateFlow()
+
+    private val _postNoiseReductionEnabled = MutableStateFlow(AudioPreferences.isPostNoiseReductionEnabled(context))
+    val postNoiseReductionEnabled: StateFlow<Boolean> = _postNoiseReductionEnabled.asStateFlow()
+
+    private val _processingRecordingId = MutableStateFlow<Long?>(null)
+    val processingRecordingId: StateFlow<Long?> = _processingRecordingId.asStateFlow()
+
     // Recording status polling from service
     private val _recorderState = MutableStateFlow(RecorderState())
     val recorderState: StateFlow<RecorderState> = _recorderState.asStateFlow()
@@ -79,9 +89,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _sortOption = MutableStateFlow(SortOption.DATE_DESC)
     val sortOption: StateFlow<SortOption> = _sortOption.asStateFlow()
 
-    // Overlay status
+    // Overlay status & permission
     private val _isOverlayActive = MutableStateFlow(false)
     val isOverlayActive: StateFlow<Boolean> = _isOverlayActive.asStateFlow()
+
+    private val _hasOverlayPermission = MutableStateFlow(Settings.canDrawOverlays(context))
+    val hasOverlayPermission: StateFlow<Boolean> = _hasOverlayPermission.asStateFlow()
 
     // MediaProjection internal audio capture status
     private val _isMediaProjectionReady = MutableStateFlow(AudioRecorderService.isMediaProjectionReady)
@@ -132,6 +145,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _isOverlayActive.value = FloatingOverlayService.isOverlayRunning
                 _isMediaProjectionReady.value = AudioRecorderService.isMediaProjectionReady
+                _hasOverlayPermission.value = Settings.canDrawOverlays(context)
                 delay(150)
             }
         }
@@ -169,6 +183,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setMicNoiseSuppressorEnabled(enabled: Boolean) {
         _micNoiseSuppressorEnabled.value = enabled
         AudioPreferences.setMicNoiseSuppressorEnabled(context, enabled)
+    }
+
+    fun setPostVolumeOptimizeEnabled(enabled: Boolean) {
+        _postVolumeOptimizeEnabled.value = enabled
+        AudioPreferences.setPostVolumeOptimizeEnabled(context, enabled)
+    }
+
+    fun setPostNoiseReductionEnabled(enabled: Boolean) {
+        _postNoiseReductionEnabled.value = enabled
+        AudioPreferences.setPostNoiseReductionEnabled(context, enabled)
     }
 
     fun setSearchQuery(query: String) {
@@ -237,12 +261,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Floating Overlay Controls ---
 
-    fun hasOverlayPermission(): Boolean {
-        return Settings.canDrawOverlays(context)
+    fun refreshOverlayPermission(): Boolean {
+        val granted = Settings.canDrawOverlays(context)
+        _hasOverlayPermission.value = granted
+        return granted
     }
 
     fun toggleFloatingOverlay(): Boolean {
-        if (!hasOverlayPermission()) {
+        if (!refreshOverlayPermission()) {
             return false
         }
         if (_isOverlayActive.value) {
@@ -345,6 +371,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showSnack("Berhasil diekspor ke folder Download!")
             } else {
                 showSnack("Gagal mengekspor file")
+            }
+        }
+    }
+
+    fun reprocessRecording(
+        recording: RecordingEntity,
+        options: AudioEnhancementOptions,
+        overwriteOriginal: Boolean
+    ) {
+        if (_processingRecordingId.value != null) return
+        viewModelScope.launch {
+            _processingRecordingId.value = recording.id
+            try {
+                if (overwriteOriginal && playerManager.playbackState.value.currentRecording?.id == recording.id) {
+                    playerManager.stop()
+                }
+                val result = repository.reprocessRecording(recording, options, overwriteOriginal)
+                if (result != null) {
+                    val modeText = if (overwriteOriginal) "diperbarui" else "disimpan sebagai '${result.title}'"
+                    showSnack("Audio berhasil diolah dan $modeText!")
+                } else {
+                    showSnack("Gagal mengolah file audio")
+                }
+            } finally {
+                _processingRecordingId.value = null
             }
         }
     }

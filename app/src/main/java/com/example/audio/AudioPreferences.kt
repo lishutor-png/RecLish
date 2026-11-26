@@ -7,6 +7,8 @@ object AudioPreferences {
     private const val KEY_FORMAT = "selected_format"
     private const val KEY_SOURCE = "selected_source"
     private const val KEY_MIC_NOISE_SUPPRESSOR = "mic_noise_suppressor"
+    private const val KEY_POST_VOLUME_OPTIMIZE = "post_volume_optimize"
+    private const val KEY_POST_NOISE_REDUCTION = "post_noise_reduction"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -36,5 +38,19 @@ object AudioPreferences {
 
     fun setMicNoiseSuppressorEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_MIC_NOISE_SUPPRESSOR, enabled).apply()
+    }
+
+    fun isPostVolumeOptimizeEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_POST_VOLUME_OPTIMIZE, true)
+
+    fun setPostVolumeOptimizeEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_POST_VOLUME_OPTIMIZE, enabled).apply()
+    }
+
+    fun isPostNoiseReductionEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_POST_NOISE_REDUCTION, true)
+
+    fun setPostNoiseReductionEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_POST_NOISE_REDUCTION, enabled).apply()
     }
 }

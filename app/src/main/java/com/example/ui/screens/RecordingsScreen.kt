@@ -7,6 +7,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
@@ -47,6 +49,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -58,6 +61,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -76,6 +81,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.audio.AudioEnhancementOptions
 import com.example.data.RecordingEntity
 import com.example.ui.components.PlaybackWaveformScrubber
 import com.example.ui.theme.StudioDarkCard
@@ -104,6 +110,7 @@ fun RecordingsScreen(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val sortOption by viewModel.sortOption.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val processingRecordingId by viewModel.processingRecordingId.collectAsStateWithLifecycle()
 
     var showSortMenu by remember { mutableStateOf(false) }
     var selectedCategory by remember { mutableStateOf("Semua") }
@@ -112,6 +119,10 @@ fun RecordingsScreen(
     var recordingToRename by remember { mutableStateOf<RecordingEntity?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var recordingToDelete by remember { mutableStateOf<RecordingEntity?>(null) }
+    var recordingToEnhance by remember { mutableStateOf<RecordingEntity?>(null) }
+    var enhanceBoostVolume by remember { mutableStateOf(true) }
+    var enhanceNoiseReduction by remember { mutableStateOf(true) }
+    var enhanceOverwriteOriginal by remember { mutableStateOf(false) }
 
     // Filter by format or favorite
     val displayedRecordings = remember(recordings, selectedCategory) {
@@ -323,7 +334,7 @@ fun RecordingsScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Mulai rekam suara dari tab browser di halaman Studio atau gunakan Floating Bubble di atas Chrome!",
+                        text = "Mulai rekam suara dari tab Perekam atau aktifkan Floating Bubble di atas aplikasi lain!",
                         fontSize = 12.sp,
                         color = StudioTextMuted,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -343,12 +354,20 @@ fun RecordingsScreen(
                         recording = rec,
                         isPlaying = playbackState.currentRecording?.id == rec.id && playbackState.isPlaying,
                         isCurrentTrack = playbackState.currentRecording?.id == rec.id,
+                        isProcessing = processingRecordingId == rec.id,
+                        isAnyProcessing = processingRecordingId != null,
                         onPlayClick = {
                             if (playbackState.currentRecording?.id == rec.id && playbackState.isPlaying) {
                                 viewModel.pausePlayback()
                             } else {
                                 viewModel.playRecording(rec)
                             }
+                        },
+                        onEnhanceClick = {
+                            enhanceBoostVolume = true
+                            enhanceNoiseReduction = true
+                            enhanceOverwriteOriginal = false
+                            recordingToEnhance = rec
                         },
                         onRenameClick = {
                             recordingToRename = rec
@@ -473,6 +492,150 @@ fun RecordingsScreen(
             containerColor = StudioDarkSurface
         )
     }
+    // ENHANCE / POST-PROCESS AUDIO DIALOG
+    recordingToEnhance?.let { rec ->
+        AlertDialog(
+            onDismissRequest = { recordingToEnhance = null },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = StudioPrimary)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Olah Kualitas Audio", color = StudioTextPrimary, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Olah ulang '${rec.title}' agar volumenya lebih lantang tanpa pecah dan bersih dari noise listrik.",
+                        fontSize = 12.sp,
+                        color = StudioTextSecondary
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = StudioDarkCard,
+                        border = BorderStroke(1.dp, Color(0xFF334155))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Naikkan Volume (Anti-Pecah)",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = StudioTextPrimary
+                                )
+                                Text(
+                                    text = "Normalisasi kenyaringan + limiter halus",
+                                    fontSize = 10.5.sp,
+                                    color = StudioTextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = enhanceBoostVolume,
+                                onCheckedChange = { enhanceBoostVolume = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = StudioSuccessGreen,
+                                    checkedTrackColor = StudioSuccessGreen.copy(alpha = 0.4f)
+                                ),
+                                modifier = Modifier.testTag("dialog_switch_boost_volume")
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = StudioDarkCard,
+                        border = BorderStroke(1.dp, Color(0xFF334155))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Noise Reduction & Anti Listrik",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = StudioTextPrimary
+                                )
+                                Text(
+                                    text = "Filter dengung 50/60 Hz & desis jeda rekaman",
+                                    fontSize = 10.5.sp,
+                                    color = StudioTextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = enhanceNoiseReduction,
+                                onCheckedChange = { enhanceNoiseReduction = it },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = StudioPrimary,
+                                    checkedTrackColor = StudioPrimary.copy(alpha = 0.4f)
+                                ),
+                                modifier = Modifier.testTag("dialog_switch_noise_reduction")
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Penyimpanan hasil olahan:",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = StudioTextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !enhanceOverwriteOriginal,
+                            onClick = { enhanceOverwriteOriginal = false },
+                            label = { Text("Simpan File Baru", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = enhanceOverwriteOriginal,
+                            onClick = { enhanceOverwriteOriginal = true },
+                            label = { Text("Timpa File Asli", fontSize = 11.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = enhanceBoostVolume || enhanceNoiseReduction,
+                    onClick = {
+                        viewModel.reprocessRecording(
+                            recording = rec,
+                            options = AudioEnhancementOptions(
+                                boostVolumeAntiClip = enhanceBoostVolume,
+                                reduceElectricalNoise = enhanceNoiseReduction
+                            ),
+                            overwriteOriginal = enhanceOverwriteOriginal
+                        )
+                        recordingToEnhance = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StudioPrimary),
+                    modifier = Modifier.testTag("btn_confirm_enhance_audio")
+                ) {
+                    Text("Olah Sekarang", color = Color(0xFF0F172A), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { recordingToEnhance = null }) {
+                    Text("Batal", color = StudioTextSecondary)
+                }
+            },
+            containerColor = StudioDarkSurface
+        )
+    }
 }
 
 @Composable
@@ -480,7 +643,10 @@ fun RecordingItemCard(
     recording: RecordingEntity,
     isPlaying: Boolean,
     isCurrentTrack: Boolean,
+    isProcessing: Boolean,
+    isAnyProcessing: Boolean,
     onPlayClick: () -> Unit,
+    onEnhanceClick: () -> Unit,
     onRenameClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onShareClick: () -> Unit,
@@ -603,7 +769,30 @@ fun RecordingItemCard(
                     }
                 }
 
-                // Favorite and Overflow actions
+                // Enhance / Favorite / Overflow actions
+                if (isProcessing) {
+                    CircularProgressIndicator(
+                        color = StudioPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(20.dp)
+                    )
+                } else {
+                    IconButton(
+                        enabled = !isAnyProcessing,
+                        onClick = onEnhanceClick,
+                        modifier = Modifier.size(34.dp).testTag("enhance_btn_${recording.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoFixHigh,
+                            contentDescription = "Olah Audio",
+                            tint = if (isAnyProcessing) StudioTextMuted else StudioPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = onFavoriteClick,
                     modifier = Modifier.size(32.dp).testTag("fav_btn_${recording.id}")
@@ -629,6 +818,15 @@ fun RecordingItemCard(
                         onDismissRequest = { showMenu = false },
                         modifier = Modifier.background(StudioDarkSurface)
                     ) {
+                        DropdownMenuItem(
+                            enabled = !isAnyProcessing,
+                            text = { Text("Olah Volume & Anti-Noise", color = StudioTextPrimary) },
+                            leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = StudioPrimary) },
+                            onClick = {
+                                showMenu = false
+                                onEnhanceClick()
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("Ganti Nama", color = StudioTextPrimary) },
                             leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = StudioPrimary) },

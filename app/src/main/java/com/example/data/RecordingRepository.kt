@@ -9,6 +9,10 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.example.audio.AudioEnhancementOptions
+import com.example.audio.AudioFormatHelper
+import com.example.audio.AudioPostProcessor
+import com.example.audio.AudioRecordManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -232,6 +236,118 @@ class RecordingRepository(private val context: Context) {
         } catch (e: Exception) {
             e.printStackTrace()
             null
+        }
+    }
+
+    /**
+     * Decodes an existing recording (MP3, M4A, or WAV) to PCM, applies volume optimization
+     * (anti-clipping) and/or electrical noise reduction, and encodes back to its format.
+     */
+    suspend fun reprocessRecording(
+        recording: RecordingEntity,
+        options: AudioEnhancementOptions,
+        overwriteOriginal: Boolean = false
+    ): RecordingEntity? = withContext(Dispatchers.IO) {
+        val sourceFile = File(recording.filePath)
+        if (!sourceFile.exists() || (!options.boostVolumeAntiClip && !options.reduceElectricalNoise)) {
+            return@withContext null
+        }
+
+        val timestamp = System.currentTimeMillis()
+        val tempRawPcm = File(context.cacheDir, "reproc_raw_$timestamp.pcm")
+        val tempProcPcm = File(context.cacheDir, "reproc_out_$timestamp.pcm")
+        val formatUpper = recording.format.uppercase()
+        val stagingFile = if (overwriteOriginal) {
+            File(context.cacheDir, "reproc_enc_$timestamp.${sourceFile.extension.ifBlank { "mp3" }}")
+        } else {
+            createNewRecordingFile(formatUpper)
+        }
+
+        try {
+            val (sampleRate, channels) = if (formatUpper == "WAV") {
+                AudioFormatHelper.extractWavPcm(sourceFile, tempRawPcm)
+            } else {
+                AudioFormatHelper.decodeAudioToPcm(sourceFile, tempRawPcm)
+            }
+
+            if (!tempRawPcm.exists() || tempRawPcm.length() == 0L) {
+                return@withContext null
+            }
+
+            AudioPostProcessor.processPcm(
+                rawPcmFile = tempRawPcm,
+                targetPcmFile = tempProcPcm,
+                sampleRate = sampleRate,
+                channels = channels,
+                options = options
+            )
+
+            val outputTitle = if (overwriteOriginal) {
+                recording.title
+            } else if (recording.title.endsWith("(Diolah)")) {
+                recording.title
+            } else {
+                "${recording.title} (Diolah)"
+            }
+
+            when (formatUpper) {
+                "WAV" -> AudioFormatHelper.writeWavHeader(tempProcPcm, stagingFile, sampleRate, channels, 16)
+                "M4A" -> AudioFormatHelper.encodePcmToM4a(tempProcPcm, stagingFile, sampleRate, channels)
+                else -> {
+                    AudioFormatHelper.encodePcmToMp3(
+                        tempProcPcm,
+                        stagingFile,
+                        sampleRate,
+                        channels,
+                        AudioRecordManager.MP3_BITRATE_KBPS
+                    )
+                    AudioFormatHelper.attachMp3Metadata(stagingFile, outputTitle)
+                }
+            }
+
+            if (!stagingFile.exists() || stagingFile.length() == 0L) {
+                return@withContext null
+            }
+
+            if (overwriteOriginal) {
+                FileInputStream(stagingFile).use { inp ->
+                    FileOutputStream(sourceFile).use { out ->
+                        inp.copyTo(out)
+                    }
+                }
+                val newSize = sourceFile.length()
+                val updated = recording.copy(fileSizeBytes = newSize)
+                dao.update(updated)
+                recording.contentUri?.let { uriStr ->
+                    try {
+                        val cv = ContentValues().apply {
+                            put(MediaStore.Audio.Media.SIZE, newSize)
+                        }
+                        context.contentResolver.update(Uri.parse(uriStr), cv, null, null)
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                }
+                updated
+            } else {
+                saveCompletedRecording(
+                    file = stagingFile,
+                    title = outputTitle,
+                    durationMs = recording.durationMs,
+                    format = formatUpper,
+                    audioSource = recording.audioSource
+                )
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            if (!overwriteOriginal && stagingFile.exists()) {
+                stagingFile.delete()
+            }
+            null
+        } finally {
+            if (tempRawPcm.exists()) tempRawPcm.delete()
+            if (tempProcPcm.exists()) tempProcPcm.delete()
+            if (overwriteOriginal && stagingFile.exists()) stagingFile.delete()
         }
     }
 }
